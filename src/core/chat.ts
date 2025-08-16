@@ -11,14 +11,16 @@ import {
   type ParsedKey,
   type SelectOption,
 } from "@opentui/core";
+import { createGateway } from "@ai-sdk/gateway";
+import { streamText } from "ai";
 import { chatColors, colors } from "../styles/colors";
 import { getGlobalState } from "./state";
 
 let renderer: CliRenderer | null = null;
 let header: TextRenderable | null = null;
 let headerBox: BoxRenderable | null = null;
-let userInfo: TextRenderable | null = null;
-let userInfoBox: BoxRenderable | null = null;
+// let userInfo: TextRenderable | null = null;
+// let userInfoBox: BoxRenderable | null = null;
 let selectContainer: GroupRenderable | null = null;
 let selectContainerBox: BoxRenderable | null = null;
 let chatSelect: SelectRenderable | null = null;
@@ -32,21 +34,26 @@ let footer: TextRenderable | null = null;
 let footerBox: BoxRenderable | null = null;
 let currentFocusIndex = 0;
 
-// Callback to return to welcome screen
 let onReturnToWelcome: (() => void) | null = null;
 let chatKeyHandlerBound = false;
 
 const focusableElements: Array<InputRenderable | SelectRenderable> = [];
 const focusableBoxes: Array<BoxRenderable | null> = [];
 
-const colorOptions: SelectOption[] = [
-  { name: "Red", description: "A warm primary color", value: "#ff0000" },
-  { name: "Blue", description: "A cool primary color", value: "#0066ff" },
-  { name: "Green", description: "A natural color", value: "#00aa00" },
-  { name: "Purple", description: "A regal color", value: "#8a2be2" },
-  { name: "Orange", description: "A vibrant color", value: "#ff8c00" },
-  { name: "Teal", description: "A calming color", value: "#008080" },
-];
+let modelSelectorBox: BoxRenderable | null = null;
+let modelSelector: SelectRenderable | null = null;
+let isModelSelectorOpen = false;
+let previousFocusIndexBeforeSelector: number | null = null;
+let currentModelId: string | null = "openai/gpt-4o";
+
+type ChatRole = "user" | "assistant";
+interface ChatEntry {
+  role: ChatRole;
+  text: string;
+  model?: string;
+  name?: string;
+}
+const conversation: ChatEntry[] = [];
 
 function createLayoutElements(rendererInstance: CliRenderer): void {
   renderer = rendererInstance;
@@ -80,28 +87,28 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
 
   headerBox.add(header);
 
-  userInfoBox = new BoxRenderable("user-info-box", {
-    zIndex: 0,
-    width: "auto",
-    height: 4,
-    backgroundColor: chatColors.selectContainerBackground,
-    borderStyle: "single",
-    borderColor: chatColors.selectContainerBorder,
-    flexGrow: 0,
-    flexShrink: 0,
-    marginTop: 1,
-  });
+  // userInfoBox = new BoxRenderable("user-info-box", {
+  //   zIndex: 0,
+  //   width: "auto",
+  //   height: 4,
+  //   backgroundColor: chatColors.selectContainerBackground,
+  //   borderStyle: "single",
+  //   borderColor: chatColors.selectContainerBorder,
+  //   flexGrow: 0,
+  //   flexShrink: 0,
+  //   marginTop: 1,
+  // });
 
-  userInfo = new TextRenderable("user-info", {
-    content: `Welcome, ${userName}! API Key: ${apiKey.substring(0, 8)}...`,
-    fg: chatColors.chatSelectText,
-    bg: colors.transparent,
-    zIndex: 1,
-    flexGrow: 1,
-    flexShrink: 1,
-  });
+  // userInfo = new TextRenderable("user-info", {
+  //   content: `Welcome, ${userName}! API Key: ${apiKey.substring(0, 8)}...`,
+  //   fg: chatColors.chatSelectText,
+  //   bg: colors.transparent,
+  //   zIndex: 1,
+  //   flexGrow: 1,
+  //   flexShrink: 1,
+  // });
 
-  userInfoBox.add(userInfo);
+  // userInfoBox.add(userInfo);
 
   selectContainerBox = new BoxRenderable("select-container-box", {
     zIndex: 0,
@@ -147,7 +154,6 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
     width: "auto",
     height: "auto",
     minHeight: 6,
-    options: colorOptions,
     backgroundColor: chatColors.chatSelectBackground,
     focusedBackgroundColor: chatColors.chatSelectFocusedBackground,
     textColor: chatColors.chatSelectText,
@@ -158,7 +164,7 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
     selectedDescriptionColor: chatColors.chatSelectSelectedDescription,
     showScrollIndicator: true,
     wrapSelection: true,
-    showDescription: true,
+    showDescription: false,
     flexGrow: 1,
     flexShrink: 1,
   });
@@ -189,7 +195,7 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
   inputContainerBox.add(inputContainer);
 
   inputLabel = new TextRenderable("input-label", {
-    content: "Enter your text:",
+    content: `Model: ${currentModelId} — type and press Enter`,
     fg: chatColors.inputLabelText,
     bg: chatColors.inputLabelBackground,
     zIndex: 0,
@@ -257,7 +263,7 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
   inputContainer.add(textInputBox);
 
   renderer.root.add(headerBox);
-  renderer.root.add(userInfoBox);
+  // renderer.root.add(userInfoBox);
   renderer.root.add(selectContainerBox);
   renderer.root.add(inputContainerBox);
   renderer.root.add(footerBox);
@@ -266,6 +272,7 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
   focusableBoxes.push(chatSelectBox, textInputBox);
   setupEventHandlers();
   updateFocus();
+  renderConversationToChatSelect();
 
   renderer.on("resize", handleResize);
 }
@@ -275,45 +282,35 @@ function setupEventHandlers(): void {
 
   chatSelect.on(
     SelectRenderableEvents.SELECTION_CHANGED,
-    (index: number, option: SelectOption) => {
+    (_index: number, _option: SelectOption) => {
       updateDisplay();
     }
   );
 
   chatSelect.on(
     SelectRenderableEvents.ITEM_SELECTED,
-    (index: number, option: SelectOption) => {
+    (_index: number, _option: SelectOption) => {
       updateDisplay();
     }
   );
 
-  textInput.on(InputRenderableEvents.INPUT, (value: string) => {
+  textInput.on(InputRenderableEvents.INPUT, (_value: string) => {
     updateDisplay();
   });
 
-  textInput.on(InputRenderableEvents.CHANGE, (value: string) => {
+  textInput.on(InputRenderableEvents.CHANGE, (_value: string) => {
     updateDisplay();
   });
 }
 
 function updateDisplay(): void {
-  if (!chatSelect || !textInput || !inputLabel) return;
-
-  const selectedColor = chatSelect.getSelectedOption();
-  const inputValue = textInput.value;
-
-  let displayText = "Enter your text:";
-  if (inputValue) {
-    displayText += ` "${inputValue}"`;
-  }
-  if (selectedColor) {
-    displayText += ` in ${selectedColor.name}`;
-  }
-
-  inputLabel.content = displayText;
+  if (!inputLabel) return;
+  inputLabel.content = `Model: ${
+    currentModelId || "openai/gpt-4o"
+  } — type and press Enter`;
 }
 
-function handleResize(width: number, height: number): void {
+function handleResize(_width: number, _height: number): void {
   // Root layout is automatically resized by the renderer
 }
 
@@ -343,8 +340,37 @@ function handleKeyPress(key: ParsedKey): void {
     updateFocus();
     return;
   } else if (key.name === "escape") {
+    if (isModelSelectorOpen) {
+      closeModelSelector();
+      return;
+    }
     if (onReturnToWelcome) {
       onReturnToWelcome();
+    }
+    return;
+  } else if (
+    (key as any).sequence === "/" ||
+    key.name === "/" ||
+    key.name === "slash"
+  ) {
+    // If slash is typed while text input is focused, open model selector
+    const isTextInputFocused =
+      focusableElements[currentFocusIndex] &&
+      textInput &&
+      focusableElements[currentFocusIndex] === textInput;
+    if (isTextInputFocused && !isModelSelectorOpen) {
+      void openModelSelector();
+    }
+    return;
+  } else if (key.name === "return" || key.name === "enter") {
+    const isTextInputFocused =
+      focusableElements[currentFocusIndex] &&
+      textInput &&
+      focusableElements[currentFocusIndex] === textInput;
+    if (isTextInputFocused && textInput && textInput.value.trim().length > 0) {
+      void handleSendMessage(textInput.value.trim());
+      textInput.value = "";
+      updateDisplay();
     }
     return;
   }
@@ -372,6 +398,13 @@ export function destroyChat(rendererInstance: CliRenderer): void {
   }
 
   try {
+    if (modelSelectorBox) {
+      rendererInstance.root.remove(modelSelectorBox.id);
+      modelSelectorBox = null;
+    }
+    if (modelSelector) {
+      modelSelector = null;
+    }
     if (headerBox) {
       rendererInstance.root.remove(headerBox.id);
       headerBox = null;
@@ -379,13 +412,13 @@ export function destroyChat(rendererInstance: CliRenderer): void {
     if (header) {
       header = null;
     }
-    if (userInfoBox) {
-      rendererInstance.root.remove(userInfoBox.id);
-      userInfoBox = null;
-    }
-    if (userInfo) {
-      userInfo = null;
-    }
+    // if (userInfoBox) {
+    //   rendererInstance.root.remove(userInfoBox.id);
+    //   userInfoBox = null;
+    // }
+    // if (userInfo) {
+    //   userInfo = null;
+    // }
     if (selectContainerBox) {
       rendererInstance.root.remove(selectContainerBox.id);
       selectContainerBox = null;
@@ -425,4 +458,239 @@ export function destroyChat(rendererInstance: CliRenderer): void {
 
   focusableElements.length = 0;
   focusableBoxes.length = 0;
+}
+
+async function openModelSelector(): Promise<void> {
+  if (!renderer || !textInputBox) return;
+
+  const r: any = renderer as any;
+  const termW = r.terminalWidth || process.stdout.columns || 80;
+  const termH = r.terminalHeight || process.stdout.rows || 24;
+  const selectorHeight = 12;
+  const selectorWidth = Math.min(80, Math.max(40, Math.floor(termW * 0.35)));
+  const aboveInputOffset = 2;
+  const selectorTop = Math.max(
+    1,
+    termH - 7 /*inputContainerBox height*/ - selectorHeight - aboveInputOffset
+  );
+
+  modelSelectorBox = new BoxRenderable("model-selector-box", {
+    zIndex: 1000,
+    width: selectorWidth,
+    height: selectorHeight,
+    position: "absolute",
+    left: 2,
+    top: selectorTop,
+    borderStyle: "single",
+    borderColor: chatColors.selectContainerBorder,
+    focusedBorderColor: chatColors.focusedBorder,
+    title: "Select Model",
+    titleAlignment: "center",
+    backgroundColor: colors.popover,
+  });
+
+  modelSelector = new SelectRenderable("model-select", {
+    zIndex: 1001,
+    width: "auto",
+    height: "auto",
+    minHeight: selectorHeight - 2,
+    options: [],
+    visible: true,
+    backgroundColor: chatColors.chatSelectBackground,
+    focusedBackgroundColor: chatColors.chatSelectFocusedBackground,
+    textColor: chatColors.chatSelectText,
+    focusedTextColor: chatColors.chatSelectFocusedText,
+    selectedBackgroundColor: chatColors.chatSelectSelectedBackground,
+    selectedTextColor: chatColors.chatSelectSelectedText,
+    descriptionColor: chatColors.chatSelectDescription,
+    selectedDescriptionColor: chatColors.chatSelectSelectedDescription,
+    showDescription: true,
+    showScrollIndicator: true,
+    wrapSelection: false,
+    flexGrow: 1,
+    flexShrink: 1,
+  });
+
+  modelSelectorBox.add(modelSelector);
+  renderer.root.add(modelSelectorBox);
+
+  const { apiKey } = getGlobalState();
+  try {
+    const gateway = createGateway({
+      apiKey: apiKey || "",
+      baseURL: "https://ai-gateway.vercel.sh/v1/ai",
+    });
+    const availableModels = await (gateway as any).getAvailableModels();
+    const options: SelectOption[] = (availableModels?.models || []).map(
+      (model: any) => {
+        const pricingParts: string[] = [];
+        if (model?.pricing?.input)
+          pricingParts.push(`In: $${model.pricing.input}/tok`);
+        if (model?.pricing?.output)
+          pricingParts.push(`Out: $${model.pricing.output}/tok`);
+        const pricing =
+          pricingParts.length > 0 ? ` | ${pricingParts.join(" ")}` : "";
+        const description = `${model?.description || ""}${pricing}`.trim();
+        return {
+          name: model?.name || model?.id || "unknown",
+          description,
+          value: model?.id || model?.name,
+        } as SelectOption;
+      }
+    );
+    if (modelSelector) {
+      (modelSelector as any).options = options;
+    }
+  } catch (error) {
+    if (modelSelector) {
+      (modelSelector as any).options = [
+        {
+          name: "Failed to load models",
+          description: (error as Error)?.message || "",
+          value: "",
+        },
+      ];
+    }
+  }
+
+  // Wire selection events
+  if (modelSelector) {
+    modelSelector.on(
+      SelectRenderableEvents.ITEM_SELECTED,
+      (index: number, option: SelectOption) => {
+        currentModelId = String(option.value || "openai/gpt-4o");
+        updateDisplay();
+        closeModelSelector();
+      }
+    );
+    modelSelector.on(SelectRenderableEvents.SELECTION_CHANGED, () => {});
+  }
+
+  previousFocusIndexBeforeSelector = currentFocusIndex;
+  focusableElements.push(modelSelector!);
+  focusableBoxes.push(modelSelectorBox);
+  currentFocusIndex = focusableElements.length - 1;
+  isModelSelectorOpen = true;
+  updateFocus();
+}
+
+function closeModelSelector(): void {
+  if (!renderer) return;
+  if (modelSelectorBox) {
+    try {
+      renderer.root.remove(modelSelectorBox.id);
+    } catch {}
+    modelSelectorBox = null;
+  }
+  if (modelSelector) {
+    // Remove from focusables precisely if present  
+    const idx = focusableElements.indexOf(modelSelector);
+    if (idx >= 0) {
+      focusableElements.splice(idx, 1);
+      focusableBoxes.splice(idx, 1);
+    }
+    modelSelector = null;
+  }
+  isModelSelectorOpen = false;
+  if (
+    previousFocusIndexBeforeSelector !== null &&
+    previousFocusIndexBeforeSelector >= 0
+  ) {
+    currentFocusIndex = Math.min(
+      previousFocusIndexBeforeSelector,
+      Math.max(0, focusableElements.length - 1)
+    );
+  }
+  previousFocusIndexBeforeSelector = null;
+  updateFocus();
+}
+
+function renderConversationToChatSelect(): void {
+  if (!chatSelect) return;
+  const { name } = getGlobalState();
+  const r: any = renderer as any;
+  const termW = (r && r.terminalWidth) || process.stdout.columns || 80;
+  const contentWidth = Math.max(30, Math.min(120, termW - 8));
+
+  const wrapToLines = (text: string, width: number): string[] => {
+    const words = text.split(/\s+/);
+    const lines: string[] = [];
+    let line = "";
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (candidate.length > width) {
+        if (line) lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
+
+  const visualOptions: SelectOption[] = [];
+  conversation.forEach((entry) => {
+    const labelPrefix =
+      entry.role === "assistant"
+        ? entry.model || "model"
+        : entry.name || name || "user";
+    const full = `${labelPrefix}: ${entry.text}`;
+    const lines = wrapToLines(full, contentWidth);
+    lines.forEach((ln, i) => {
+      visualOptions.push({
+        name: i === 0 ? ln : `  ${ln}`,
+        description: "",
+        value: String(visualOptions.length),
+      } as SelectOption);
+    });
+  });
+
+  (chatSelect as any).options = visualOptions;
+  if (visualOptions.length > 0) {
+    (chatSelect as any).selectedIndex = visualOptions.length - 1;
+  }
+}
+
+async function handleSendMessage(userText: string): Promise<void> {
+  const { apiKey, name } = getGlobalState();
+  conversation.push({ role: "user", text: userText, name: name || "user" });
+  renderConversationToChatSelect();
+
+  const modelId = currentModelId || undefined;
+  const gateway = createGateway({
+    apiKey: apiKey || "",
+    baseURL: "https://ai-gateway.vercel.sh/v1/ai",
+  });
+
+  // Start assistant entry for streaming
+  const assistantIndex =
+    conversation.push({ role: "assistant", text: "", model: modelId }) - 1;
+  renderConversationToChatSelect();
+
+  try {
+    const { textStream } = streamText({
+      model: modelId ? gateway(modelId) : gateway("openai/gpt-4o"),
+      prompt: userText,
+    } as any);
+
+    for await (const delta of textStream) {
+      conversation[assistantIndex] = conversation[assistantIndex] || {
+        role: "assistant",
+        text: "",
+      };
+      conversation[assistantIndex].text += delta as unknown as string;
+      renderConversationToChatSelect();
+    }
+  } catch (err) {
+    conversation[assistantIndex] = conversation[assistantIndex] || {
+      role: "assistant",
+      text: "",
+    };
+    conversation[assistantIndex].text += `\n[error] ${
+      (err as Error)?.message || String(err)
+    }`;
+  } finally {
+    renderConversationToChatSelect();
+  }
 }
