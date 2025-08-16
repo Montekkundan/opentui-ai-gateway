@@ -14,6 +14,7 @@ interface TrailCell {
   isDrag?: boolean;
 }
 
+// NOTE: If you uncomment the mouse trail/click features, main app will be hidden.
 export class MouseInteractionFrameBuffer extends FrameBufferRenderable {
   private readonly trailCells = new Map<string, TrailCell>();
   private readonly activatedCells = new Set<string>();
@@ -26,7 +27,7 @@ export class MouseInteractionFrameBuffer extends FrameBufferRenderable {
   private readonly TRAIL_COLOR = RGBA.fromInts(64, 224, 208, 255);
   private readonly DRAG_COLOR = RGBA.fromInts(255, 165, 0, 255);
   private readonly ACTIVATED_COLOR = RGBA.fromInts(255, 20, 147, 255);
-  private readonly BACKGROUND_COLOR = RGBA.fromInts(15, 15, 35, 255);
+  private readonly BACKGROUND_COLOR = RGBA.fromInts(0, 0, 0, 255);
   private readonly CURSOR_COLOR = RGBA.fromInts(255, 255, 255, 255);
   private readonly DOUBLE_CLICK_COLOR = RGBA.fromInts(255, 255, 0, 255);
 
