@@ -6,11 +6,13 @@ import {
   InputRenderableEvents,
   RenderableEvents,
   TextRenderable,
+  BoxRenderable,
   type CliRenderer,
   type ParsedKey,
 } from "@opentui/core";
 import { execSync } from "node:child_process";
 import { chat, destroyChat } from "./chat";
+import { startPyramid, stopPyramid } from "./pyramid";
 import { getGlobalState, setGlobalState, resetGlobalState } from "./state";
 import { chatColors, colors } from "../styles/colors";
 import { configManager } from "../config";
@@ -27,6 +29,14 @@ let welcomeKeyHandler: ((key: ParsedKey) => void) | null = null;
 let activeInputIndex = 0;
 const inputs: InputRenderable[] = [];
 let apiKeyShadow = "";
+
+let pyramidContainer: GroupRenderable | null = null;
+let pyramidText: TextRenderable | null = null;
+let pyramidRightText1: TextRenderable | null = null;
+let pyramidRightText2: TextRenderable | null = null;
+let rightContainer: GroupRenderable | null = null;
+let nameInputBox: BoxRenderable | null = null;
+let apiKeyInputBox: BoxRenderable | null = null;
 
 function validateName(value: string): boolean {
   return !!value && value.length >= 2;
@@ -216,11 +226,15 @@ function buildWelcome(): void {
   const termW = (r as any).terminalWidth || process.stdout.columns || 80;
   const termH = (r as any).terminalHeight || process.stdout.rows || 24;
 
-  const inputWidth = 40;
+  const inputWidth = Math.max(36, Math.min(60, Math.floor(termW * 0.35)));
   const inputHeight = 3;
-  const left = Math.max(5, Math.floor((termW - inputWidth) / 2));
-  const nameTop = Math.max(2, Math.floor(termH / 2) - 3);
-  const keyTop = nameTop + 4;
+  const halfW = Math.floor(termW / 2);
+  const leftPaneCenterX = Math.floor(halfW / 2);
+  const rightPaneLeft = halfW + 2;
+  const rightPaneWidth = termW - rightPaneLeft - 2;
+
+  const stackTotalHeight = inputHeight * 2 + 5; // header lines + spacing
+  const stackTop = Math.max(2, Math.floor((termH - stackTotalHeight) / 2));
 
   welcomeContainer = new GroupRenderable("welcome-container", {
     zIndex: 10,
@@ -228,14 +242,46 @@ function buildWelcome(): void {
   });
   r.root.add(welcomeContainer);
 
-  nameInput = new InputRenderable("name-input", {
+  rightContainer = new GroupRenderable("welcome-right-container", {
     position: "absolute",
-    left,
-    top: nameTop,
+    left: rightPaneLeft,
+    top: stackTop,
+    width: rightPaneWidth,
+    height: "auto",
+    zIndex: 100,
+    flexDirection: "column",
+  } as any);
+  r.root.add(rightContainer);
+
+  pyramidRightText1 = new TextRenderable("pyramid-right-1", {
+    content: "OpenTUI AI Gateway",
+    fg: "#E0E0E0",
+    bg: colors.transparent,
+    zIndex: 101,
+  });
+  pyramidRightText2 = new TextRenderable("pyramid-right-2", {
+    content: "Enter your name and AI Gateway key to continue",
+    fg: "#A0A0A0",
+    bg: colors.transparent,
+    zIndex: 101,
+    marginBottom: 1,
+  } as any);
+  rightContainer.add(pyramidRightText1);
+  rightContainer.add(pyramidRightText2);
+
+  nameInputBox = new BoxRenderable("name-input-box", {
     width: inputWidth,
     height: inputHeight,
-    zIndex: 100,
-    backgroundColor: "#001122",
+    zIndex: 101,
+    borderStyle: "single",
+    borderColor: chatColors.textInputBorder,
+    focusedBorderColor: chatColors.textInputFocusedBorder,
+    backgroundColor: colors.transparent,
+  });
+  nameInput = new InputRenderable("name-input", {
+    width: "auto",
+    height: 1,
+    zIndex: 102,
     textColor: "#FFFFFF",
     placeholder: "Enter your name...",
     placeholderColor: "#666666",
@@ -243,15 +289,22 @@ function buildWelcome(): void {
     value: "",
     maxLength: 50,
   });
+  nameInputBox.add(nameInput);
 
-  apiKeyInput = new InputRenderable("ai-gateway-key-input", {
-    position: "absolute",
-    left,
-    top: keyTop,
+  apiKeyInputBox = new BoxRenderable("api-key-input-box", {
     width: inputWidth,
     height: inputHeight,
-    zIndex: 100,
-    backgroundColor: "#001122",
+    zIndex: 101,
+    borderStyle: "single",
+    borderColor: chatColors.textInputBorder,
+    focusedBorderColor: chatColors.textInputFocusedBorder,
+    backgroundColor: colors.transparent,
+    marginTop: 1,
+  } as any);
+  apiKeyInput = new InputRenderable("ai-gateway-key-input", {
+    width: "auto",
+    height: 1,
+    zIndex: 102,
     textColor: "#FFFFFF",
     placeholder: "Enter your AI Gateway Key...",
     placeholderColor: "#666666",
@@ -259,15 +312,16 @@ function buildWelcome(): void {
     value: "",
     maxLength: 100,
   });
+  apiKeyInputBox.add(apiKeyInput);
 
   inputs.length = 0;
   inputs.push(nameInput, apiKeyInput);
 
-  r.root.add(nameInput);
-  r.root.add(apiKeyInput);
+  rightContainer.add(nameInputBox);
+  rightContainer.add(apiKeyInputBox);
 
   footer = new TextRenderable("welcome-footer", {
-    content: `Tab: Navigate | Enter: Save | Ctrl+C: Clear | Ctrl+R: Reset | Config: ${configManager.getConfigPath()}`,
+    content: `Tab: Navigate | Shift+Tab: Navigate Back | Enter: Save | Ctrl+C: Clear | Ctrl+R: Reset | Config: ${configManager.getConfigPath()}`,
     fg: chatColors.footerText,
     bg: colors.transparent,
     zIndex: 1,
@@ -279,6 +333,50 @@ function buildWelcome(): void {
   });
   r.root.add(footer);
 
+  // Pyramid container
+  const pyrWidth = Math.min(48, Math.max(28, Math.floor(halfW * 0.9)));
+  const pyrHeight = Math.min(24, Math.max(12, Math.floor(termH * 0.65)));
+  pyramidContainer = new GroupRenderable("pyramid-container", {
+    position: "absolute",
+    left: Math.max(2, leftPaneCenterX - Math.floor(pyrWidth / 2)),
+    top: Math.max(1, Math.floor(termH / 2 - pyrHeight / 2) - 1),
+    width: "auto",
+    height: "auto",
+    zIndex: 5,
+    flexDirection: "row",
+  });
+  r.root.add(pyramidContainer);
+
+  pyramidText = new TextRenderable("pyramid-text", {
+    content: "",
+    fg: chatColors.footerText,
+    bg: colors.transparent,
+    zIndex: 6,
+    width: pyrWidth,
+    height: pyrHeight,
+    wrap: false,
+  } as any);
+
+  pyramidContainer.add(pyramidText);
+
+  startPyramid(r, pyramidText, {
+    width: pyrWidth,
+    height: pyrHeight,
+    speed: 0.8,
+    axis: "y",
+    wireframe: false,
+    edges: true,
+    edgeChar: "+",
+    scale: 1.5,
+    desiredDist: 4.6,
+    xScale: 34,
+    yScale: 16,
+    yOffset: -3,
+    faceChars: ["@", "#", "$", "*"],
+    du: 0.02,
+    dv: 0.02,
+  });
+
   attachWelcomeHandlers();
   nameInput.focus();
 }
@@ -287,6 +385,7 @@ function destroyWelcome(): void {
   detachWelcomeHandlers();
   if (!currentRenderer) return;
   const r = currentRenderer;
+  stopPyramid(r);
   if (nameInput) {
     r.root.remove(nameInput.id);
     nameInput = null;
@@ -298,6 +397,21 @@ function destroyWelcome(): void {
   if (footer) {
     r.root.remove(footer.id);
     footer = null;
+  }
+  if (rightContainer) {
+    try {
+      r.root.remove(rightContainer.id);
+    } catch {}
+    rightContainer = null;
+  }
+  if (pyramidContainer) {
+    try {
+      if (pyramidText) pyramidText = null;
+      if (pyramidRightText1) pyramidRightText1 = null;
+      if (pyramidRightText2) pyramidRightText2 = null;
+      r.root.remove(pyramidContainer.id);
+    } catch {}
+    pyramidContainer = null;
   }
   if (welcomeContainer) {
     r.root.remove(welcomeContainer.id);
@@ -382,3 +496,4 @@ run().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+

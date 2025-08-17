@@ -398,6 +398,10 @@ export function destroyChat(rendererInstance: CliRenderer): void {
   }
 
   try {
+    try {
+      rendererInstance.off("resize", handleResize as any);
+    } catch {}
+
     if (modelSelectorBox) {
       rendererInstance.root.remove(modelSelectorBox.id);
       modelSelectorBox = null;
@@ -458,6 +462,13 @@ export function destroyChat(rendererInstance: CliRenderer): void {
 
   focusableElements.length = 0;
   focusableBoxes.length = 0;
+
+  conversation.length = 0;
+  currentFocusIndex = 0;
+  currentModelId = "openai/gpt-4o";
+  isModelSelectorOpen = false;
+  previousFocusIndexBeforeSelector = null;
+  onReturnToWelcome = null;
 }
 
 async function openModelSelector(): Promise<void> {
@@ -583,7 +594,7 @@ function closeModelSelector(): void {
     modelSelectorBox = null;
   }
   if (modelSelector) {
-    // Remove from focusables precisely if present  
+    // Remove from focusables precisely if present
     const idx = focusableElements.indexOf(modelSelector);
     if (idx >= 0) {
       focusableElements.splice(idx, 1);
