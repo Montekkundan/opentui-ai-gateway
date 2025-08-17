@@ -61,6 +61,76 @@ function navigateToInput(index: number): void {
   });
 }
 
+function handleResize(width: number, height: number): void {
+  if (!currentRenderer) return;
+  if (currentScreen !== "welcome") return;
+  const termW = width || (currentRenderer as any).terminalWidth || 80;
+  const termH = height || (currentRenderer as any).terminalHeight || 24;
+
+  const inputWidth = Math.max(36, Math.min(60, Math.floor(termW * 0.35)));
+  const inputHeight = 3;
+  const halfW = Math.floor(termW / 2);
+  const leftPaneCenterX = Math.floor(halfW / 2);
+  const rightPaneLeft = halfW + 2;
+  const rightPaneWidth = termW - rightPaneLeft - 2;
+  const stackTotalHeight = inputHeight * 2 + 5;
+  const stackTop = Math.max(2, Math.floor((termH - stackTotalHeight) / 2));
+
+  if (rightContainer) {
+    (rightContainer as any).left = rightPaneLeft;
+    (rightContainer as any).top = stackTop;
+    (rightContainer as any).width = rightPaneWidth;
+  }
+  if (nameInputBox) {
+    (nameInputBox as any).width = inputWidth;
+    (nameInputBox as any).height = inputHeight;
+  }
+  if (apiKeyInputBox) {
+    (apiKeyInputBox as any).width = inputWidth;
+    (apiKeyInputBox as any).height = inputHeight;
+  }
+  if (footer) {
+    (footer as any).top = termH - 2;
+  }
+
+  const pyrWidth = Math.min(48, Math.max(28, Math.floor(halfW * 0.9)));
+  const pyrHeight = Math.min(24, Math.max(12, Math.floor(termH * 0.65)));
+  if (pyramidContainer) {
+    (pyramidContainer as any).left = Math.max(2, leftPaneCenterX - Math.floor(pyrWidth / 2));
+    (pyramidContainer as any).top = Math.max(1, Math.floor(termH / 2 - pyrHeight / 2) - 1);
+  }
+  if (pyramidText) {
+    (pyramidText as any).width = pyrWidth;
+    (pyramidText as any).height = pyrHeight;
+  }
+  // Restart animation with new resolution
+  try {
+    stopPyramid(currentRenderer);
+  } catch {}
+  if (pyramidText) {
+    startPyramid(currentRenderer, pyramidText, {
+      width: pyrWidth,
+      height: pyrHeight,
+      speed: 0.8,
+      axis: "y",
+      wireframe: false,
+      edges: true,
+      edgeChar: "+",
+      scale: 1.5,
+      desiredDist: 4.6,
+      xScale: 34,
+      yScale: 16,
+      yOffset: -3,
+      faceChars: ["@", "#", "$", "*"],
+      du: 0.02,
+      dv: 0.02,
+    });
+  }
+  try {
+    (currentRenderer as any).needsUpdate?.();
+  } catch {}
+}
+
 function attachWelcomeHandlers(): void {
   inputs.forEach((input) => {
     input.on(InputRenderableEvents.INPUT, (value: string) => {
@@ -379,6 +449,10 @@ function buildWelcome(): void {
 
   attachWelcomeHandlers();
   nameInput.focus();
+  // resize listener
+  try {
+    r.on("resize", handleResize as any);
+  } catch {}
 }
 
 function destroyWelcome(): void {
@@ -386,6 +460,9 @@ function destroyWelcome(): void {
   if (!currentRenderer) return;
   const r = currentRenderer;
   stopPyramid(r);
+  try {
+    r.off("resize", handleResize as any);
+  } catch {}
   if (nameInput) {
     r.root.remove(nameInput.id);
     nameInput = null;
