@@ -11,6 +11,7 @@ import {
   type ParsedKey,
   type SelectOption,
 } from "@opentui/core";
+import { execSync } from "node:child_process";
 import { createGateway } from "@ai-sdk/gateway";
 import { streamText } from "ai";
 import { chatColors, colors } from "../styles/colors";
@@ -54,6 +55,7 @@ interface ChatEntry {
   name?: string;
 }
 const conversation: ChatEntry[] = [];
+const optionIndexToMessageText: string[] = [];
 
 function createLayoutElements(rendererInstance: CliRenderer): void {
   renderer = rendererInstance;
@@ -248,7 +250,7 @@ function createLayoutElements(rendererInstance: CliRenderer): void {
 
   footer = new TextRenderable("footer", {
     content:
-      "TAB: focus next | SHIFT+TAB: focus prev | ARROWS/JK: navigate | ESC: return to welcome | Ctrl+C: quit",
+      "TAB: focus next | SHIFT+TAB: focus prev | ARROWS/JK: navigate | C: copy selection | ESC: return to welcome | Ctrl+C: quit",
     fg: chatColors.footerText,
     bg: colors.transparent,
     zIndex: 1,
@@ -338,6 +340,22 @@ function handleKeyPress(key: ParsedKey): void {
       currentFocusIndex = (currentFocusIndex + 1) % focusableElements.length;
     }
     updateFocus();
+    return;
+  } else if ((key.name === "c" || (key as any).sequence === "c") && chatSelect) {
+    // Copy selected message (hovered/selected) to clipboard
+    const selectedIndex = (chatSelect as any).selectedIndex as number | undefined;
+    if (typeof selectedIndex === "number" && selectedIndex >= 0) {
+      const text = optionIndexToMessageText[selectedIndex] || "";
+      if (text) {
+        try {
+          if (process.platform === "darwin") {
+            execSync(`printf %s ${JSON.stringify(text)} | pbcopy`);
+          } else if (process.platform === "linux") {
+            execSync(`printf %s ${JSON.stringify(text)} | xclip -selection clipboard -i`);
+          }
+        } catch {}
+      }
+    }
     return;
   } else if (key.name === "escape") {
     if (isModelSelectorOpen) {
@@ -641,6 +659,7 @@ function renderConversationToChatSelect(): void {
   };
 
   const visualOptions: SelectOption[] = [];
+  optionIndexToMessageText.length = 0;
   conversation.forEach((entry) => {
     const labelPrefix =
       entry.role === "assistant"
@@ -654,6 +673,8 @@ function renderConversationToChatSelect(): void {
         description: "",
         value: String(visualOptions.length),
       } as SelectOption);
+      // Map each visual line index to the underlying full message text for copying
+      optionIndexToMessageText.push(entry.text);
     });
   });
 
